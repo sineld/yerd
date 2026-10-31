@@ -5,8 +5,9 @@
 //! are pure helpers from `yerd-services` / `yerd-php`). Unlike PHP - a single
 //! binary - a service archive is a small tree (`bin/`, `lib/`, …), so the whole
 //! archive is unpacked (each member zip-slip-guarded) into a staging dir, then
-//! atomically renamed into place. Integrity is TLS-only (no sha pinning), as for
-//! PHP.
+//! atomically renamed into place. Archives are not sha-pinned; the listing is
+//! minisign-verified only when the build carries a services listing key (see
+//! [`fetch_listing`]).
 
 use std::path::Path;
 
@@ -16,8 +17,38 @@ use yerd_supervise::Downloader;
 use yerd_platform::PlatformDirs;
 use yerd_services::version::{self, VERSION_MARKER};
 use yerd_services::{
-    current_os_arch, listing_url, resolve_from_listing, DatadirScope, ServiceError, ServiceVersion,
+    current_os_arch, listing_sig_url, listing_url, resolve_from_listing, DatadirScope,
+    ServiceError, ServiceVersion,
 };
+
+/// Download the `services.json` listing and return its body.
+///
+/// The single choke point for every services listing read. With
+/// `public_key` set (production passes
+/// [`yerd_update::SERVICES_LISTING_PUBLIC_KEY`]) the detached
+/// `services.json.minisig` is fetched and verified first, mirroring
+/// `php_install::fetch_verified_listing`: a missing signature or a failed
+/// verification is an error, never a fallback to the unsigned body, and the body
+/// must be valid UTF-8 so the parsed listing is exactly what was signed. With no
+/// key the listing is read as before.
+pub(crate) async fn fetch_listing(
+    dl: &dyn Downloader,
+    public_key: Option<&str>,
+) -> Result<String, ServiceError> {
+    let body = dl.download(&listing_url()).await?;
+    let Some(public_key) = public_key else {
+        return Ok(String::from_utf8_lossy(&body).into_owned());
+    };
+    let sig = dl.download(&listing_sig_url()).await?;
+    let sig = String::from_utf8_lossy(&sig);
+    yerd_update::verify_minisign(public_key, &sig, &body).map_err(|e| {
+        tracing::warn!(error = %e, "services listing signature verification failed");
+        ServiceError::ListingUntrusted
+    })?;
+    String::from_utf8(body).map_err(|e| ServiceError::ListingParse {
+        detail: format!("listing body is not valid UTF-8: {e}"),
+    })
+}
 
 /// Install `service_id` at `version` into `data/services/<id>/<version>/`.
 ///
@@ -41,8 +72,7 @@ pub async fn install(
     })?;
 
     let (os, arch) = current_os_arch()?;
-    let listing = dl.download(&listing_url()).await?;
-    let listing = String::from_utf8_lossy(&listing);
+    let listing = fetch_listing(dl, yerd_update::SERVICES_LISTING_PUBLIC_KEY).await?;
     let artifact = resolve_from_listing(&listing, service_id, version, os, arch)?;
 
     let svc_root = version::service_root(dirs, service_id);
@@ -212,6 +242,91 @@ fn extract_msg(url: &str, detail: String) -> ServiceError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    const LISTING: &str = r#"{"schema":1,"services":{"redis":{"versions":[{"version":"9.1.0","platforms":["linux-x86_64"]}]}}}"#;
+
+    /// Serves the listing and, when present, its signature, by URL.
+    struct ListingDl {
+        body: String,
+        sig: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Downloader for ListingDl {
+        async fn download(&self, url: &str) -> Result<Vec<u8>, yerd_supervise::DownloadError> {
+            let missing = || yerd_supervise::DownloadError::Transport {
+                url: url.to_owned(),
+                reason: "404".into(),
+            };
+            if url == listing_url() {
+                Ok(self.body.clone().into_bytes())
+            } else if url == listing_sig_url() {
+                self.sig.clone().map(String::into_bytes).ok_or_else(missing)
+            } else {
+                Err(missing())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_listing_verifies_with_its_key() {
+        let signed = crate::test_support::sign_manifest(LISTING);
+        let dl = ListingDl {
+            body: signed.manifest.clone(),
+            sig: Some(signed.minisig.clone()),
+        };
+        let body = fetch_listing(&dl, Some(&signed.public_key)).await.unwrap();
+        assert_eq!(body, LISTING);
+    }
+
+    #[tokio::test]
+    async fn tampered_listing_is_untrusted() {
+        let signed = crate::test_support::sign_manifest(LISTING);
+        let dl = ListingDl {
+            body: signed.manifest.replace("9.1.0", "9.9.9"),
+            sig: Some(signed.minisig.clone()),
+        };
+        let err = fetch_listing(&dl, Some(&signed.public_key))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServiceError::ListingUntrusted), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn listing_signed_by_another_key_is_untrusted() {
+        let signed = crate::test_support::sign_manifest(LISTING);
+        let other = crate::test_support::sign_manifest(LISTING);
+        let dl = ListingDl {
+            body: signed.manifest.clone(),
+            sig: Some(signed.minisig.clone()),
+        };
+        let err = fetch_listing(&dl, Some(&other.public_key))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServiceError::ListingUntrusted), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn missing_signature_fails_when_a_key_is_configured() {
+        let signed = crate::test_support::sign_manifest(LISTING);
+        let dl = ListingDl {
+            body: signed.manifest.clone(),
+            sig: None,
+        };
+        let err = fetch_listing(&dl, Some(&signed.public_key))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServiceError::Download(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn without_a_key_the_unsigned_listing_is_read_as_before() {
+        let dl = ListingDl {
+            body: LISTING.to_owned(),
+            sig: None,
+        };
+        assert_eq!(fetch_listing(&dl, None).await.unwrap(), LISTING);
+    }
 
     fn dirs_in(root: &Path) -> PlatformDirs {
         PlatformDirs {

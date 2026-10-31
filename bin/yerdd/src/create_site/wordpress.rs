@@ -477,15 +477,12 @@ async fn resolve_and_install_latest(
     def: &Arc<dyn ServiceDefinition>,
     state: &Arc<DaemonState>,
 ) -> Result<ServiceVersion, String> {
-    use yerd_supervise::Downloader;
-
     let dl = crate::php_install::ReqwestDownloader::new();
     let (os, arch) = yerd_services::current_os_arch().map_err(|e| e.to_string())?;
-    let listing_bytes = dl
-        .download(&yerd_services::listing_url())
-        .await
-        .map_err(|e| format!("couldn't reach the services distribution: {e}"))?;
-    let listing = String::from_utf8_lossy(&listing_bytes).into_owned();
+    let listing =
+        crate::service_install::fetch_listing(&dl, yerd_update::SERVICES_LISTING_PUBLIC_KEY)
+            .await
+            .map_err(|e| format!("couldn't reach the services distribution: {e}"))?;
     let version = yerd_services::available_versions(&listing, def.id(), os, arch)
         .into_iter()
         .last()

@@ -24,11 +24,12 @@ use yerd_ipc::{
 };
 use yerd_platform::{ActivePortBinder, PlatformDirs, PortBinder};
 use yerd_services::{
-    available_versions, candidate_ports, current_os_arch, listing_url, version as svc_version,
-    Multiplicity, ServiceDefinition, ServiceError, ServiceManager, ServiceProbes, ServiceRegistry,
+    available_versions, candidate_ports, current_os_arch, version as svc_version, Multiplicity,
+    ServiceDefinition, ServiceError, ServiceManager, ServiceProbes, ServiceRegistry,
     ServiceRunState as MgrRunState, ServiceVersion,
 };
 use yerd_supervise::{Downloader, SystemClock, TokioProcessSpawner};
+use yerd_update::SERVICES_LISTING_PUBLIC_KEY;
 
 use crate::service_install;
 use crate::state::DaemonState;
@@ -106,8 +107,8 @@ pub async fn available_services(state: &DaemonState, dl: &dyn Downloader) -> Res
         Ok(p) => p,
         Err(e) => return service_error_response(&e),
     };
-    let listing = match dl.download(&listing_url()).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+    let listing = match service_install::fetch_listing(dl, SERVICES_LISTING_PUBLIC_KEY).await {
+        Ok(listing) => listing,
         Err(e) => {
             return Response::Error {
                 code: ErrorCode::Internal,
@@ -138,10 +139,8 @@ pub async fn available_services(state: &DaemonState, dl: &dyn Downloader) -> Res
 /// multiplicity, install state, versions, and a suggested next-free port.
 pub async fn addable_service_types(state: &DaemonState, dl: &dyn Downloader) -> Response {
     let listing = match current_os_arch() {
-        Ok(_) => dl
-            .download(&listing_url())
+        Ok(_) => service_install::fetch_listing(dl, SERVICES_LISTING_PUBLIC_KEY)
             .await
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default(),
         Err(_) => String::new(),
     };

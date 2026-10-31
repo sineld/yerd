@@ -166,6 +166,12 @@ pub enum ServiceError {
         supported: u32,
     },
 
+    /// The services listing failed minisign signature verification (or its
+    /// signature could not be fetched) while the build requires a signed
+    /// listing, so its contents are not trusted. Constructed by the daemon.
+    #[error("services.json listing failed signature verification")]
+    ListingUntrusted,
+
     /// Downloading an artifact failed.
     #[error(transparent)]
     Download(#[from] DownloadError),

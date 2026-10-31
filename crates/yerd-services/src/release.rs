@@ -25,7 +25,16 @@
 //! `<service-id>-<version>-<os>-<arch>.tar.gz` filename convention is only used
 //! to build the download URL once a build is confirmed present. The `schema`
 //! field gates compatibility - an unknown schema is rejected rather than
-//! misparsed. Integrity rests on HTTPS to the host.
+//! misparsed.
+//!
+//! Integrity: when the build carries a services listing public key
+//! (`YERD_SERVICES_LISTING_PUBLIC_KEY`), the daemon fetches the detached
+//! `services.json.minisig` ([`listing_sig_url`]) and refuses a listing whose
+//! signature is missing or invalid, as for `php.json`. Without a key (the
+//! default, as the upstream listing is not signed yet) integrity rests on HTTPS
+//! to the host. Unlike `php.json`, the listing carries no per-archive SHA-256,
+//! so the signature authenticates which builds exist, while the archive bytes
+//! still rest on HTTPS.
 
 use serde::Deserialize;
 
@@ -175,6 +184,14 @@ pub fn listing_url() -> String {
     format!("{SERVICES_BASE_URL}/services.json")
 }
 
+/// URL of the detached minisign signature over [`listing_url`]'s listing,
+/// `<base>/services.json.minisig`. Only fetched when the build carries a
+/// services listing public key.
+#[must_use]
+pub fn listing_sig_url() -> String {
+    format!("{SERVICES_BASE_URL}/services.json.minisig")
+}
+
 /// Resolve a requested `(service, version)` + platform to an [`Artifact`] by
 /// confirming the build is declared in `listing` for this platform.
 ///
@@ -292,10 +309,14 @@ mod tests {
     }"#;
 
     #[test]
-    fn listing_url_sits_under_an_https_base() {
+    fn listing_urls_sit_under_an_https_base() {
         assert!(SERVICES_BASE_URL.starts_with("https://"));
         assert!(!SERVICES_BASE_URL.ends_with('/'));
         assert_eq!(listing_url(), format!("{SERVICES_BASE_URL}/services.json"));
+        assert_eq!(
+            listing_sig_url(),
+            format!("{SERVICES_BASE_URL}/services.json.minisig")
+        );
     }
 
     fn v(s: &str) -> ServiceVersion {
