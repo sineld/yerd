@@ -20,7 +20,7 @@ mod artifact;
 pub use artifact::{
     select_asset, sha256_for, sha256_hex, verify_minisign, verify_sha256, ArtifactKind,
     ArtifactSelection, AssetError, PkgFormat, Platform, VerifyError, PHP_LISTING_PUBLIC_KEY,
-    UPDATE_PUBLIC_KEY,
+    SERVICES_LISTING_PUBLIC_KEY, UPDATE_PUBLIC_KEY,
 };
 
 /// Self-update release channel.

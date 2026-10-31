@@ -16,14 +16,73 @@ use sha2::{Digest, Sha256};
 use crate::{Asset, ReleaseMeta};
 
 /// The minisign public key whose secret half signs release artifacts.
-pub const UPDATE_PUBLIC_KEY: &str = "RWRXUQIpU8uZ3B6SV3yFsK3+aAWZX+efytjc8F+8PTuViL8/nNPsQxpi";
+///
+/// Overridable at build time with `YERD_UPDATE_PUBLIC_KEY`, for a downstream
+/// build that publishes its own releases.
+pub const UPDATE_PUBLIC_KEY: &str = match option_env!("YERD_UPDATE_PUBLIC_KEY") {
+    Some(key) => key,
+    None => "RWRXUQIpU8uZ3B6SV3yFsK3+aAWZX+efytjc8F+8PTuViL8/nNPsQxpi",
+};
 
 /// The minisign public key whose secret half signs the `php.json` manifest in
 /// `forjedio/yerd-php`. A **dedicated** key, distinct from [`UPDATE_PUBLIC_KEY`]:
 /// PHP executes as the user, so the manifest is verified on the install critical
 /// path (not just app updates). Rotating it requires shipping a new yerd with the
 /// new key, since it is pinned in the binary.
-pub const PHP_LISTING_PUBLIC_KEY: &str = "RWRtVdsOqEEQ4/LBPGjnS97agmhMj0k/X18GXFHHOJfIuuzE4SMymlQD";
+///
+/// Overridable at build time with `YERD_PHP_LISTING_PUBLIC_KEY`.
+pub const PHP_LISTING_PUBLIC_KEY: &str = match option_env!("YERD_PHP_LISTING_PUBLIC_KEY") {
+    Some(key) => key,
+    None => "RWRtVdsOqEEQ4/LBPGjnS97agmhMj0k/X18GXFHHOJfIuuzE4SMymlQD",
+};
+
+/// The minisign public key that signs the `services.json` listing, set at build
+/// time with `YERD_SERVICES_LISTING_PUBLIC_KEY`.
+///
+/// `None` by default: the upstream services listing is not signed yet, so it is
+/// fetched as before. When a key is built in, the detached
+/// `services.json.minisig` becomes **required** and a missing or invalid
+/// signature is a hard error.
+pub const SERVICES_LISTING_PUBLIC_KEY: Option<&str> =
+    option_env!("YERD_SERVICES_LISTING_PUBLIC_KEY");
+
+const _: () = assert!(
+    is_minisign_public_key(UPDATE_PUBLIC_KEY),
+    "YERD_UPDATE_PUBLIC_KEY is not a minisign public key"
+);
+const _: () = assert!(
+    is_minisign_public_key(PHP_LISTING_PUBLIC_KEY),
+    "YERD_PHP_LISTING_PUBLIC_KEY is not a minisign public key"
+);
+const _: () = assert!(
+    match SERVICES_LISTING_PUBLIC_KEY {
+        Some(key) => is_minisign_public_key(key),
+        None => true,
+    },
+    "YERD_SERVICES_LISTING_PUBLIC_KEY is not a minisign public key"
+);
+
+/// Compile-time shape check for a base64 minisign Ed25519 public key: 56
+/// base64 characters starting with `RW` (the `Ed` algorithm tag). It catches a
+/// truncated or pasted-wrong build-time override; the full decode is covered by
+/// a unit test against `minisign_verify`.
+const fn is_minisign_public_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    if bytes.len() != 56 {
+        return false;
+    }
+    let [b'R', b'W', rest @ ..] = bytes else {
+        return false;
+    };
+    let mut rest = rest;
+    while let [c, tail @ ..] = rest {
+        if !(c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/') {
+            return false;
+        }
+        rest = tail;
+    }
+    true
+}
 
 /// The host platform an artifact targets. Decoupled from `cfg!` so selection is
 /// testable for every platform from any build; the daemon passes
@@ -772,6 +831,34 @@ mod tests {
             verify_minisign(FIXTURE_PUBKEY, "not a signature", b"test"),
             Err(VerifyError::BadSignature)
         );
+    }
+
+    #[test]
+    fn built_in_keys_decode_as_minisign_public_keys() {
+        let keys = [UPDATE_PUBLIC_KEY, PHP_LISTING_PUBLIC_KEY]
+            .into_iter()
+            .chain(SERVICES_LISTING_PUBLIC_KEY);
+        for key in keys {
+            assert!(
+                minisign_verify::PublicKey::from_base64(key).is_ok(),
+                "{key} is not a valid minisign public key"
+            );
+        }
+    }
+
+    #[test]
+    fn minisign_key_shape_check() {
+        assert!(is_minisign_public_key(FIXTURE_PUBKEY));
+        for bad in [
+            String::new(),
+            "RW".to_owned(),
+            FIXTURE_PUBKEY.get(..55).unwrap().to_owned(),
+            format!("{FIXTURE_PUBKEY}A"),
+            FIXTURE_PUBKEY.replacen("RW", "QW", 1),
+            FIXTURE_PUBKEY.replacen('a', "-", 1),
+        ] {
+            assert!(!is_minisign_public_key(&bad), "{bad:?} should be rejected");
+        }
     }
 
     #[test]
