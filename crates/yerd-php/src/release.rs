@@ -89,7 +89,14 @@ pub const PHP_LISTING_SCHEMA: u32 = 1;
 /// signature. Asset URLs 302-redirect to the blob; the daemon's downloader
 /// follows redirects. This crate is a pure *consumer* - the producer lives
 /// entirely in `forjedio/yerd-php`.
-pub const PHP_LISTING_BASE_URL: &str = "https://github.com/forjedio/yerd-php/releases/download/php";
+///
+/// Overridable at build time with `YERD_PHP_BASE_URL` (no trailing slash), for
+/// a downstream build that hosts its own signed PHP distribution; pair it with
+/// `YERD_PHP_LISTING_PUBLIC_KEY`.
+pub const PHP_LISTING_BASE_URL: &str = match option_env!("YERD_PHP_BASE_URL") {
+    Some(url) => url,
+    None => "https://github.com/forjedio/yerd-php/releases/download/php",
+};
 
 // ── manifest wire shape (private; deserialised from `php.json`) ──────────────
 
@@ -479,33 +486,39 @@ mod tests {
         assert_eq!(a.install_dir_name, "php-8.5");
         assert_eq!(
             a.cli_url,
-            "https://github.com/forjedio/yerd-php/releases/download/php/php-8.5.7-2-cli-linux-x86_64.tar.gz"
+            format!("{PHP_LISTING_BASE_URL}/php-8.5.7-2-cli-linux-x86_64.tar.gz")
         );
         assert_eq!(a.cli_sha256, "ee");
         assert_eq!(
             a.fpm_url,
-            "https://github.com/forjedio/yerd-php/releases/download/php/php-8.5.7-2-fpm-linux-x86_64.tar.gz"
+            format!("{PHP_LISTING_BASE_URL}/php-8.5.7-2-fpm-linux-x86_64.tar.gz")
         );
         assert_eq!(a.fpm_sha256, "ff");
+    }
+
+    #[test]
+    fn base_url_is_https_without_trailing_slash() {
+        assert!(PHP_LISTING_BASE_URL.starts_with("https://"));
+        assert!(!PHP_LISTING_BASE_URL.ends_with('/'));
     }
 
     #[test]
     fn listing_urls_point_at_the_signed_manifest() {
         assert_eq!(
             listing_url(Channel::Stable),
-            "https://github.com/forjedio/yerd-php/releases/download/php/php.json"
+            format!("{PHP_LISTING_BASE_URL}/php.json")
         );
         assert_eq!(
             listing_sig_url(Channel::Stable),
-            "https://github.com/forjedio/yerd-php/releases/download/php/php.json.minisig"
+            format!("{PHP_LISTING_BASE_URL}/php.json.minisig")
         );
         assert_eq!(
             listing_url(Channel::Legacy),
-            "https://github.com/forjedio/yerd-php/releases/download/php/php-legacy.json"
+            format!("{PHP_LISTING_BASE_URL}/php-legacy.json")
         );
         assert_eq!(
             listing_sig_url(Channel::Legacy),
-            "https://github.com/forjedio/yerd-php/releases/download/php/php-legacy.json.minisig"
+            format!("{PHP_LISTING_BASE_URL}/php-legacy.json.minisig")
         );
     }
 
@@ -632,7 +645,7 @@ mod tests {
         assert_eq!(a.install_dir_name, "php-7.4");
         assert_eq!(
             a.cli_url,
-            "https://github.com/forjedio/yerd-php/releases/download/php/php-7.4.33-1-cli-linux-x86_64.tar.gz"
+            format!("{PHP_LISTING_BASE_URL}/php-7.4.33-1-cli-linux-x86_64.tar.gz")
         );
 
         assert!(matches!(

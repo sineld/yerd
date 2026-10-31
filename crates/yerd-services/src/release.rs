@@ -82,8 +82,13 @@ fn parse_listing(listing: &str) -> Result<Listing, ServiceError> {
 /// alongside but is not consumed here). Asset URLs 302-redirect to the blob; the
 /// daemon's downloader follows redirects. This crate is a pure *consumer* - the
 /// producer lives entirely in `forjedio/yerd-services`.
-pub const SERVICES_BASE_URL: &str =
-    "https://github.com/forjedio/yerd-services/releases/download/services";
+///
+/// Overridable at build time with `YERD_SERVICES_BASE_URL` (no trailing slash),
+/// for a downstream build that hosts its own service builds.
+pub const SERVICES_BASE_URL: &str = match option_env!("YERD_SERVICES_BASE_URL") {
+    Some(url) => url,
+    None => "https://github.com/forjedio/yerd-services/releases/download/services",
+};
 
 /// Target operating system for a prebuilt artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +290,13 @@ mod tests {
         ] }
       }
     }"#;
+
+    #[test]
+    fn listing_url_sits_under_an_https_base() {
+        assert!(SERVICES_BASE_URL.starts_with("https://"));
+        assert!(!SERVICES_BASE_URL.ends_with('/'));
+        assert_eq!(listing_url(), format!("{SERVICES_BASE_URL}/services.json"));
+    }
 
     fn v(s: &str) -> ServiceVersion {
         ServiceVersion::from_str(s).unwrap()

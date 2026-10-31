@@ -1,7 +1,7 @@
 //! Yerd self-update version checking (notify-only, Phase A).
 //!
 //! The daemon reads a signed release manifest from the Yerd CDN
-//! (`https://files.yerd.app/latest.json`), caches the parsed releases
+//! (`https://files.yerd.app/latest.json`, see [`UPDATE_BASE_URL`]), caches the parsed releases
 //! (`DaemonState::yerd_update`), and answers `CheckUpdate` by running the pure
 //! [`yerd_update::select_target`] decision over them. Like the PHP checker this
 //! is **notify-only**: it never installs anything (apply is a CLI/GUI-initiated,
@@ -30,12 +30,16 @@ use yerd_update::{
 use crate::ipc_server::internal;
 use crate::state::DaemonState;
 
-/// The signed release manifest the daemon reads to learn about releases. Its
-/// body is a [`LatestManifest`] (latest stable + RC); it is verified against
-/// [`yerd_update::UPDATE_PUBLIC_KEY`] before it is trusted.
-const LATEST_MANIFEST_URL: &str = "https://files.yerd.app/latest.json";
-/// The detached minisign signature over [`LATEST_MANIFEST_URL`].
-const LATEST_MANIFEST_SIG_URL: &str = "https://files.yerd.app/latest.json.minisig";
+/// Where the signed release manifest lives: `<base>/latest.json` plus its
+/// detached `<base>/latest.json.minisig`. The body is a [`LatestManifest`]
+/// (latest stable + RC); it is verified against
+/// [`yerd_update::UPDATE_PUBLIC_KEY`] before it is trusted. Overridable at build
+/// time with `YERD_UPDATE_BASE_URL` (no trailing slash); pair it with
+/// `YERD_UPDATE_PUBLIC_KEY`.
+const UPDATE_BASE_URL: &str = match option_env!("YERD_UPDATE_BASE_URL") {
+    Some(url) => url,
+    None => "https://files.yerd.app",
+};
 
 /// The running daemon version (compile-time). Falls back to `0.0.0` if the
 /// crate version is ever not valid semver (it always is - the workspace pins it).
@@ -56,14 +60,17 @@ fn current_version() -> semver::Version {
 /// needs - which are flattened into a `Vec<ReleaseMeta>` for [`select_target`];
 /// releases whose tag is not valid semver are dropped.
 async fn fetch_releases(dl: &dyn Downloader, public_key: &str) -> Option<Vec<ReleaseMeta>> {
-    let body = match dl.download(LATEST_MANIFEST_URL).await {
+    let body = match dl.download(&format!("{UPDATE_BASE_URL}/latest.json")).await {
         Ok(b) => b,
         Err(e) => {
             tracing::debug!(error = %e, "yerd self-update: manifest fetch failed");
             return None;
         }
     };
-    let sig = match dl.download(LATEST_MANIFEST_SIG_URL).await {
+    let sig = match dl
+        .download(&format!("{UPDATE_BASE_URL}/latest.json.minisig"))
+        .await
+    {
         Ok(b) => b,
         Err(e) => {
             tracing::debug!(error = %e, "yerd self-update: manifest signature fetch failed");
@@ -477,6 +484,12 @@ fn is_safe_filename(name: &str) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_base_url_is_https_without_trailing_slash() {
+        assert!(UPDATE_BASE_URL.starts_with("https://"));
+        assert!(!UPDATE_BASE_URL.ends_with('/'));
+    }
 
     #[test]
     fn channel_wire_mapping_round_trips() {
