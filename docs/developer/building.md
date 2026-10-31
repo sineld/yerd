@@ -448,6 +448,33 @@ the CLI/daemon and the GUI never disagree on version. The release pipeline runs
 `version-check` to fail fast on a mismatched tag. See
 [Build Automation (xtask)](./xtask) for the full breakdown.
 
+### Build-time download sources and keys
+
+A downstream build that hosts its own PHP builds, service builds and releases
+can point Yerd at them by setting these variables when compiling. Each is read
+with `option_env!`, so a build without them behaves exactly like the official
+one.
+
+| Variable | Default | Used for |
+|---|---|---|
+| `YERD_PHP_BASE_URL` | `https://github.com/forjedio/yerd-php/releases/download/php` | `php.json`, `php-legacy.json`, their `.minisig` files and the PHP tarballs |
+| `YERD_PHP_LISTING_PUBLIC_KEY` | Yerd's PHP listing key | Verifying `php.json` / `php-legacy.json` |
+| `YERD_SERVICES_BASE_URL` | `https://github.com/forjedio/yerd-services/releases/download/services` | `services.json`, its `.minisig` and the service archives |
+| `YERD_SERVICES_LISTING_PUBLIC_KEY` | unset | Verifying `services.json`. When set, `services.json.minisig` is required and a missing or invalid signature is an error |
+| `YERD_UPDATE_BASE_URL` | `https://files.yerd.app` | The self-update manifest, `latest.json` and `latest.json.minisig` |
+| `YERD_UPDATE_PUBLIC_KEY` | Yerd's release key | Verifying `latest.json` and the release artifacts |
+
+URLs are `https://` bases without a trailing slash. Keys are minisign public
+keys in base64 (the second line of a `minisign.pub` file); a malformed key fails
+the build. Cargo tracks these variables, so changing one rebuilds the crates
+that read it:
+
+```sh
+YERD_SERVICES_BASE_URL=https://cdn.example.com/services \
+YERD_SERVICES_LISTING_PUBLIC_KEY=RW... \
+cargo build --release -p yerdd
+```
+
 ### The Arch package (`.pkg.tar.zst`)
 
 Tauri has no pacman bundler, so the Arch package is built separately: the `arch`
